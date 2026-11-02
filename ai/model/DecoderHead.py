@@ -45,6 +45,9 @@ class DecoderHead(nn.Module):
     upscale_factor: int = 2,
   ):
     r = upscale_factor ** 2
+    
+    assert tensor.shape[0] % r == 0, ''
+    
     sub_kernel = torch.zeros((tensor.shape[0] // r, *tensor.shape[1:]))
     torch.nn.init.kaiming_normal_(sub_kernel)
     kernel = sub_kernel.repeat_interleave(r, dim=0)

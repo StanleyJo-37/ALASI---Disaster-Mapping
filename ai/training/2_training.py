@@ -13,6 +13,8 @@ for p in (AI_DIR, PROJECT_DIR, LIB_DIR):
   if str(p) not in sys.path:
     sys.path.append(str(p))
 
+print(f'Working on dir: {os.getcwd()}')
+
 print('Importing Dependencies..')
 
 from types import SimpleNamespace
@@ -30,7 +32,7 @@ from torch.utils.data import DataLoader, Subset
 from huggingface_hub import snapshot_download
 import numpy as np
 
-from datasets.rescuenet_dataset import RescueNetDataset, collate_fn
+from rescuenet_data.rescuenet_dataset import RescueNetDataset, collate_fn
 from utils.augmentations import get_augmentation_pipeline
 from model.TriheadSegmentationModel import TriheadSegmentationModel
 from model.UncertaintyLossWeighting import UncertaintyLossWeighting
@@ -228,7 +230,7 @@ def get_dataset_and_loader(model_type: AblationStudyType):
 print('Start training - ablation study')
 
 for model_type in [
-  # 'vanilla',
+  'vanilla',
   'additional-both',
   # 'additional-normal',
   # 'additional-depth'
@@ -430,7 +432,6 @@ for model_type in [
       'weighted_normal_loss': avg_weighted_val_normal_loss
     })
 
-    # Early Stopping evaluated ONCE per epoch using the average validation loss
     halt = early_stopping.record_and_check_if_halt(
       avg_val_seg_loss,
       final_model.state_dict(),

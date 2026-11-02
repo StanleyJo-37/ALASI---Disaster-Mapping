@@ -1,4 +1,4 @@
-from typing import TypeAlias, List, Tuple, Literal, Optional, Dict
+from typing import List, Tuple, Literal, Optional, Dict, Union
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 import warnings
 import re
@@ -13,7 +13,8 @@ import cv2
 
 from custom_types.datasets import YOLOSegmentationTypedDict
 
-AxisType: TypeAlias = Literal["u", "v"]
+type AxisType = Literal["u", "v"]
+type MatrixOrNumber = Union[np.ndarray, float]
 
 def convert_png_to_yolo_label(label: np.ndarray) -> YOLOSegmentationTypedDict:
   yolo_annotations = {
@@ -91,7 +92,7 @@ class CameraIntrinsics(BaseModel):
       raise ValueError(
         f"depth is {depth.shape}, intrinsics are for {(self.height, self.width)}")
 
-  def unproject(self, depth: np.ndarray):
+  def unproject(self, depth: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
       Unproject indices to coordinates
       z[u, v, 1]^T = Kp_i = [ f_x 0   u_0 ] [ x ]
@@ -114,17 +115,17 @@ class CameraIntrinsics(BaseModel):
     x = (u - self.cx) * depth / self.fx
     y = (v - self.cy) * depth / self.fy
     
-    return x, y, depth
+    return x, y, depth, u, v
   
-  def project(self, x, y, z):
+  def project(self, x: MatrixOrNumber, y: MatrixOrNumber, z: MatrixOrNumber) -> MatrixOrNumber:
     u = self.fx * x / z + self.cx
     v = self.fy * y / z + self.cy
     return u, v
   
-  def to_horizontal_fov(self):
+  def to_horizontal_fov(self) -> float:
     return math.degrees(2 * math.atan(self.width / (2 * self.fx)))
   
-  def __dict__(self):
+  def to_dict(self) -> dict:
     return {
       "fx": self.fx,
       "fy": self.fy,
@@ -135,53 +136,49 @@ class CameraIntrinsics(BaseModel):
       "fov": self.to_horizontal_fov()
     }
 
-def get_camera_intrinsics(img: ImageFile.ImageFile) -> CameraIntrinsics:
-  DEFAULT_FX = 3051.613037
-  DEFAULT_FY = 3051.613037
-  DEFAULT_CX = 2500
-  DEFAULT_CY = 2500
-  
-  focal_length_regex = r'drone-dji:CalibratedFocalLength="([\d.]+)"'
-  center_x_regex = r'drone-dji:CalibratedOpticalCenterX="([\d.]+)"'
-  center_y_regex = r'drone-dji:CalibratedOpticalCenterY="([\d.]+)"'
+def read_xmp_values(xmp_str: str, tag: str) -> Optional[float]:
+  match = re.search(rf'{tag}\s*(?:=\s*["\']|>)\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)', xmp_str)
+  return float(match.group(1)) if match else None
 
-  xmp_data = img.info.get("xmp")
+def get_camera_intrinsics(img: ImageFile.ImageFile) -> Tuple[CameraIntrinsics, bool]:
   width, height = img.size
+  have_intrinsics = True
   
-  if not xmp_data:
-    print("No XMP calibration data found in this image.")
-    return CameraIntrinsics(
-      fx=DEFAULT_FX,
-      fy=DEFAULT_FY,
-      cx=DEFAULT_CX,
-      cy=DEFAULT_CY,
-      width=width,
-      height=height
-    )
+  DEFAULT_FOCAL = 3051.613037
+  DEFAULT_CX = width / 2
+  DEFAULT_CY = height / 2
+  
+  xmp_data = img.info.get("xmp") or b""
+  xmp_str = xmp_data.decode("utf-8", errors="ignore") if isinstance(xmp_data, bytes) else xmp_data
 
-  xmp_str = xmp_data.decode('utf-8', errors='ignore') if isinstance(xmp_data, bytes) else xmp_data
+  focal_length = read_xmp_values(xmp_str, "CalibratedFocalLength")
+  center_x = read_xmp_values(xmp_str, "CalibratedOpticalCenterX")
+  center_y = read_xmp_values(xmp_str, "CalibratedOpticalCenterY")
   
-  focal_length = float(re.findall(focal_length_regex, xmp_str)[0])
-  center_x = float(re.findall(center_x_regex, xmp_str)[0])
-  center_y = float(re.findall(center_y_regex, xmp_str)[0])
+  if focal_length is None or center_x is None or center_y is None:
+    print(f"[intrinsics] {getattr(img, 'filename', '?')}: no calibration in XMP, using fallback")
+    have_intrinsics = False
   
-  if np.isnan(focal_length) or np.isnan(center_x) or np.isnan(center_y):
-    return CameraIntrinsics(
-      fx=np.where(np.isnan(focal_length), DEFAULT_FX, focal_length),
-      fy=np.where(np.isnan(focal_length), DEFAULT_FY, focal_length),
-      cx=np.where(np.isnan(center_x), DEFAULT_CX, center_x),
-      cy=np.where(np.isnan(center_y), DEFAULT_CY, center_y),
-      width=width,
-      height=height
-    )
+  focal_length = focal_length if focal_length is not None else DEFAULT_FOCAL
+  center_x = center_x if center_x is not None else DEFAULT_CX
+  center_y = center_y if center_y is not None else DEFAULT_CY
   
   return CameraIntrinsics(
-    fx=focal_length,
-    fy=focal_length,
-    cx=center_x,
-    cy=center_y,
-    width=width,
-    height=height
+    fx=focal_length, fy=focal_length,
+    cx=center_x, cy=center_y,
+    width=width, height=height
+  ), have_intrinsics
+
+def transform_inferred_intrinsics_to_camera_intrinsics(intrinsics: np.ndarray, original_size: float=4000) -> CameraIntrinsics:
+  fx = intrinsics[0][0] * original_size
+  fy = intrinsics[1][1] * original_size
+  cx = intrinsics[0][2] * original_size
+  cy = intrinsics[1][2] * original_size
+  
+  return CameraIntrinsics(
+    fx=fx, fy=fy,
+    cx=cx, cy=cy,
+    width=original_size, height=original_size
   )
 
 def shift_matrix(original_matrix: np.ndarray, shift: int, axis: int) -> np.ndarray:
@@ -377,37 +374,6 @@ def sda(depth_map: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
   
   return z_u, z_v
 
-def compute_nz(
-  x: np.ndarray,
-  y: np.ndarray,
-  z: np.ndarray,
-  n_x: np.ndarray,
-  n_y: np.ndarray,
-  window_size: int,
-  use_median: bool
-) -> np.ndarray:
-  r = window_size // 2
-  H, W = z.shape
-  
-  def windows(m):
-    padded_m = np.pad(m, ((r, r), (r, r)), constant_values=np.nan)
-    return sliding_window_view(padded_m, (window_size, window_size), axis=(0, 1))
-  
-  dx = windows(x) - x[..., None, None]
-  dy = windows(y) - y[..., None, None]
-  dz = windows(z) - z[..., None, None]
-  dz = np.where(dz == 0, np.nan, dz)
-  
-  candidates = (dx * n_x[..., None, None] + dy * n_y[..., None, None]) / dz
-  candidates = candidates.reshape(H, W, -1)
-  
-  reduce = np.nanmedian if use_median else np.nanmean
-  with warnings.catch_warnings():
-    warnings.simplefilter("ignore", RuntimeWarning)
-    phi = reduce(candidates, axis=-1)
-
-  return -phi
-
 def generate_surface_normals(
   depth_map: np.ndarray,
   camera_intrinsics: CameraIntrinsics,
@@ -416,7 +382,7 @@ def generate_surface_normals(
   """
     Unproject to get the x, y, z coordinates.
   """
-  x, y, z = camera_intrinsics.unproject(depth_map)
+  x, y, z, u, v = camera_intrinsics.unproject(depth_map)
   
   """
     Compute the depth gradients of the whole image
@@ -432,7 +398,7 @@ def generate_surface_normals(
   """
   n_x = camera_intrinsics.fx * d_invz_du
   n_y = camera_intrinsics.fy * d_invz_dv
-  n_z = compute_nz(x, y, z, n_x, n_y, window_size=window_size, use_median=True)
+  n_z = 1.0 / depth_map - (u - camera_intrinsics.cx) * d_invz_du - (v - camera_intrinsics.cy) * d_invz_dv
   
   surface_normals = np.stack([n_x, n_y, n_z], axis=-1)
   surface_normals /= np.maximum(np.linalg.norm(surface_normals, axis=-1, keepdims=True), 1e-12)
