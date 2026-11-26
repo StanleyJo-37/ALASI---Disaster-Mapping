@@ -1,3 +1,7 @@
+from typing import Tuple, Literal
+
+import torch
+import torch.nn.functional as F
 import numpy as np
 from skimage.metrics import hausdorff_distance as skimage_hd
 
@@ -108,3 +112,26 @@ def evaluate(pred_mask: np.array, true_mask: np.array, labels: list, resolution_
   results['Pixel Accuracy'] = accuracy(pred_mask, true_mask)
   
   return results
+
+def get_confusion_matrix_components(preds: torch.Tensor | tuple, target: torch.Tensor, num_classes: int, device: Literal['cpu', 'cuda']) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+  tp = torch.zeros(num_classes, dtype=torch.long, device=device)
+  fp = torch.zeros(num_classes, dtype=torch.long, device=device)
+  fn = torch.zeros(num_classes, dtype=torch.long, device=device)
+  
+  main = preds[0] if isinstance(preds, tuple) else preds
+  
+  if main.shape[2:] != target.shape[1:]:
+    main = F.interpolate(main.float(), size=target.shape[1:], mode="bilinear", align_corners=False)
+  
+  pred = main.argmax(dim=1).to(device=device)
+  gt = target.to(device=device)
+  valid = gt != 255
+  
+  for c in range(num_classes):
+    pred_c = (pred == c) & valid
+    target_c = (gt == c) & valid
+    tp[c] += (pred_c  & target_c).sum()
+    fp[c] += (pred_c  & ~target_c).sum()
+    fn[c] += (~pred_c & target_c).sum()
+    
+  return tp, fp, fn

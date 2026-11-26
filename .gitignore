@@ -15,3 +15,5 @@ ai/output/
 **/*.pth
 **/*.csv
 test_data
+
+**/*.onnx

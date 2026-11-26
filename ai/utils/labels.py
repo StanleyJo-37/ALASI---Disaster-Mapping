@@ -13,8 +13,8 @@ import cv2
 
 from custom_types.datasets import YOLOSegmentationTypedDict
 
-type AxisType = Literal["u", "v"]
-type MatrixOrNumber = Union[np.ndarray, float]
+AxisType = Literal["u", "v"]
+MatrixOrNumber = Union[np.ndarray, float]
 
 def convert_png_to_yolo_label(label: np.ndarray) -> YOLOSegmentationTypedDict:
   yolo_annotations = {

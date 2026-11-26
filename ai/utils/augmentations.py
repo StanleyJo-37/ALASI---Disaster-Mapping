@@ -9,17 +9,23 @@ def get_augmentation_pipeline() -> Tuple[A.Compose, A.Compose]:
     A.HorizontalFlip(p=0.5),
     A.SafeRotate(
       angle_range=(-180, 180),
-      interpolation=cv2.INTER_AREA, 
-      mask_interpolation=cv2.INTER_AREA,
+      interpolation=cv2.INTER_LINEAR, 
+      mask_interpolation=cv2.INTER_NEAREST,
       p=0.5
     ),
     A.Affine(
-      scale=(0.85, 1.15),
-      interpolation=cv2.INTER_AREA,
-      mask_interpolation=cv2.INTER_AREA,
-      p=0.5
+      p=0.5,
+      scale=(1.0, 1.15),
+      interpolation=cv2.INTER_LINEAR, 
+      mask_interpolation=cv2.INTER_NEAREST,
+      fill_mask=255
     ),
-    A.ToTensorV2()
+    A.GridDropout(
+      p=0.3,
+      ratio=0.5,
+      random_offset=True
+    ),
+    A.ToTensorV2(),
   ], additional_targets={'depth': 'image', 'normals': 'image'})
   
   photometric = A.Compose([
@@ -33,11 +39,6 @@ def get_augmentation_pipeline() -> Tuple[A.Compose, A.Compose]:
       p=0.4
     ),
     A.HueSaturationValue(p=0.3),
-    A.CoarseDropout(
-      num_holes_range=(1, 8),
-      fill_mask=0,
-      p=0.2
-    ),
     A.ToTensorV2()
   ])
   
