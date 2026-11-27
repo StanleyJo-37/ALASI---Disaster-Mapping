@@ -82,21 +82,6 @@ device_name = 'cuda' if torch.cuda.is_available() else 'cpu'
 device = torch.device(device_name)
 print(f'Device used: {device}')
 
-CLASS_WEIGHTS = torch.tensor([
-  0.14733338,
-  0.39315039,
-  0.66941495,
-  0.65486371,
-  0.82150387,
-  0.88164306,
-  1.84860004,
-  0.40923846,
-  0.85621029,
-  0.23214045,
-  4.0859014
-], device=device)
-assert CLASS_WEIGHTS.numel() == NUM_CLASSES
-
 rng = np.random.default_rng(13)
 
 print('Defining functions..')
@@ -265,7 +250,7 @@ def run_ablation(model_type: AblationStudyType):
   )
 
   seg_loss_criterion = SemanticSegmentationLoss(raw_yolo_architecture)
-  seg_loss_criterion.ce = torch.nn.CrossEntropyLoss(weight=CLASS_WEIGHTS, ignore_index=255)
+  seg_loss_criterion.ce = torch.nn.CrossEntropyLoss(ignore_index=255)
   depth_loss_criterion = SSILoss()
 
   early_stopping = EarlyStoppingAndCheckpointing(
