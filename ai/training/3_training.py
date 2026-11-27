@@ -21,15 +21,16 @@ from types import SimpleNamespace
 import gc
 import csv
 from dotenv import load_dotenv
+import argparse
 
 import torch
+import cv2
 from peft import LoraConfig, get_peft_model
 from ultralytics.utils.loss import SemanticSegmentationLoss
 from torch.optim import AdamW
-from torch.optim.lr_scheduler import CosineAnnealingLR, LambdaLR, SequentialLR
+from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.amp import autocast
 from torch.utils.data import DataLoader, Subset
-from huggingface_hub import snapshot_download
 import numpy as np
 
 from rescuenet_data.rescuenet_dataset import RescueNetDataset, collate_fn
@@ -39,32 +40,42 @@ from model.UncertaintyLossWeighting import UncertaintyLossWeighting
 from utils.training import SSILoss, compute_normal_loss, EarlyStoppingAndCheckpointing
 from custom_types.training import AblationStudyType
 from utils.eval import get_confusion_matrix_components
-from utils.runpod import end_session
-from utils.storage import upload_folder_to_huggingface
 
 print('Loading variables..')
 
 load_dotenv()
+
+parser = argparse.ArgumentParser(description='This script is the main training regime/procedure of this research, containing all ablations.')
+
+parser.add_argument('-tb', '--train_batch_size', type=int, default=4, help='The batch size used by the training loop.')
+parser.add_argument('-vb', '--val_batch_size', type=int, default=4, help='The batch size used by validation.')
+parser.add_argument('-e', '--epoch', type=int, required=True, help='Total max epochs.')
+parser.add_argument('-p', '--patience', type=int, default=30, help='The patience count before the training halts after x non-significantly improving results.')
+parser.add_argument('-d', '--delta', type=float, default=0.005, help='A significant increase threshold.')
+parser.add_argument('-s', '--save_per_epoch', type=int, default=5, help='Checkpoints saved per x epoch.')
+parser.add_argument('-dd', '--data_dir', type=str, help='The parent dir of the dataset location.')
+
+args = parser.parse_args()
 
 MODEL_WEIGHT_DIR = 'model/weights'
 YOLO_WEIGHTS = f'{MODEL_WEIGHT_DIR}/yolo26m-sem.pt'
 BACKGROUND_CLASS = 0
 NUM_CLASSES = 11
 
-TRAIN_BATCH_SIZE = 4
-VAL_BATCH_SIZE = 4
-TRAIN_SUBSET_FRACTION = 4
-VAL_SUBSET_SIZE = 128
+TRAIN_BATCH_SIZE = args.train_batch_size  
+VAL_BATCH_SIZE = args.val_batch_size
+TRAIN_SUBSET_FRACTION = 1
+VAL_SUBSET_SIZE = None
 
-TOTAL_EPOCHS = 20
+TOTAL_EPOCHS = args.epoch
 TOTAL_WARMUP_STEPS = 2
 TOTAL_STATIC_STEPS = 3
 
 torch.backends.cudnn.benchmark = True
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
-# cv2.setNumThreads(0)
-# cv2.ocl.setUseOpenCL(False)
+cv2.setNumThreads(0)
+cv2.ocl.setUseOpenCL(False)
 
 device_name = 'cuda' if torch.cuda.is_available() else 'cpu'
 device = torch.device(device_name)
@@ -86,16 +97,6 @@ CLASS_WEIGHTS = torch.tensor([
 assert CLASS_WEIGHTS.numel() == NUM_CLASSES
 
 rng = np.random.default_rng(13)
-
-print('Downloading dataset..')
-
-# os.makedirs('./data', exist_ok=True)
-# snapshot_download(
-#   repo_id=os.environ.get('HF_DATASET_REPO_ID'),
-#   repo_type="dataset",
-#   local_dir="./data",
-#   token=os.environ.get('HF_TOKEN')
-# )
 
 print('Defining functions..')
 
@@ -176,7 +177,7 @@ def get_dataset_and_loader(model_type: AblationStudyType):
   include_depth, include_normals = TASK_CONFIG[model_type]
 
   full_train_dataset = RescueNetDataset(
-    data_dir='data/RescueNet/train',
+    data_dir=os.path.join(args.data_dir, 'train'),
     include_depth=include_depth,
     include_normals=include_normals,
     spatial_transform=spatial_aug,
@@ -195,21 +196,22 @@ def get_dataset_and_loader(model_type: AblationStudyType):
   print(class_pixel_counts)
 
   val_dataset = RescueNetDataset(
-    data_dir='data/RescueNet/val',
+    data_dir=os.path.join(args.data_dir, 'val'),
     include_depth=include_depth,
     include_normals=include_normals
   )
-  val_dataset = Subset(val_dataset, list(range(VAL_SUBSET_SIZE)))
+  if VAL_SUBSET_SIZE is not None:
+    val_dataset = Subset(val_dataset, list(range(VAL_SUBSET_SIZE)))
 
   train_loader = DataLoader(
     train_dataset,
     batch_size=TRAIN_BATCH_SIZE,
     shuffle=True,
     collate_fn=collate_fn,
-    # persistent_workers=True,
-    # num_workers=8,
-    # pin_memory=True,
-    # prefetch_factor=2
+    persistent_workers=True,
+    num_workers=8,
+    pin_memory=True,
+    prefetch_factor=2
   )
 
   val_loader = DataLoader(
@@ -217,10 +219,10 @@ def get_dataset_and_loader(model_type: AblationStudyType):
     batch_size=VAL_BATCH_SIZE,
     shuffle=False,
     collate_fn=collate_fn,
-    # persistent_workers=True,
-    # num_workers=4,
-    # pin_memory=True,
-    # prefetch_factor=2
+    persistent_workers=True,
+    num_workers=4,
+    pin_memory=True,
+    prefetch_factor=2
   )
 
   return {
@@ -270,9 +272,10 @@ def run_ablation(model_type: AblationStudyType):
   early_stopping = EarlyStoppingAndCheckpointing(
     './results',
     model_type,
-    patience=5,
-    delta=0.01,
-    save_per_epoch=1
+    mode='max',
+    patience=args.patience,
+    delta=args.delta,
+    save_per_epoch=args.save_per_epoch
   )
 
   train_loader = dataset_and_loader['train'][1]
@@ -311,7 +314,7 @@ def run_ablation(model_type: AblationStudyType):
         
         true_surface_normals = batch_targets[2]['normals'].to(device=device) if include_normals else None
 
-        seg_loss, seg_loss_items = seg_loss_criterion(segmentation_out, true_segmentation_map)
+        seg_loss, _ = seg_loss_criterion(segmentation_out, true_segmentation_map)
         seg_loss /= batch_images.shape[0]
         
         tp, fp, fn = get_confusion_matrix_components(
@@ -399,7 +402,7 @@ def run_ablation(model_type: AblationStudyType):
           
           true_surface_normals = batch_targets_val[2]['normals'].to(device=device) if include_normals else None
 
-          seg_loss, seg_loss_items = seg_loss_criterion(segmentation_out, true_segmentation_map)
+          seg_loss, _ = seg_loss_criterion(segmentation_out, true_segmentation_map)
           
           tp, fp, fn = get_confusion_matrix_components(
             preds=segmentation_out,
@@ -477,7 +480,7 @@ def run_ablation(model_type: AblationStudyType):
     })
 
     halt = early_stopping.record_and_check_if_halt(
-      avg_val_seg_loss,
+      mean_val_iou.item(),
       final_model.state_dict(),
       loss_balancer.state_dict()
     )
@@ -571,22 +574,11 @@ def run_ablation(model_type: AblationStudyType):
       ])
   print(f"Saved training history to {csv_filename}")
 
-  # upload_folder_to_huggingface(
-  #   'weights',
-  #   'weights'
-  # )
-  # upload_folder_to_huggingface(
-  #   'eval_results',
-  #   'eval_results'
-  # )
-
-# end_session()
-
 for model_type in [
   'vanilla',
   'additional-both',
-  # 'additional-normal',
-  # 'additional-depth'
+  'additional-normal',
+  'additional-depth'
 ]:
   # Cleanup
   if torch.cuda.is_available():
