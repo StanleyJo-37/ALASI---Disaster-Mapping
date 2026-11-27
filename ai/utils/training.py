@@ -75,6 +75,14 @@ class EarlyStoppingAndCheckpointing():
     self.delta = delta
     self.save_per_epoch = save_per_epoch
     
+  @staticmethod
+  def get_postfix(reason: Literal['last', 'ckpt', 'impr'], epoch: Optional[int] = None) -> str:
+    match reason:
+      case 'ckpt': return f'ckpt_{epoch}'
+      case 'impr': return f'best_{epoch}'
+      case 'last': return f'last_{epoch}'
+    
+  @staticmethod
   def unpack_parameters(parameters: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v.detach().cpu().clone() for k, v in parameters.items()}
     
@@ -93,11 +101,11 @@ class EarlyStoppingAndCheckpointing():
       improved = new_evaluation_score > self.best_evaluation_score
       improved_by_delta = new_evaluation_score > self.reference_score + self.delta
     
-    if self.is_checkpoint():
-      self.save_weights(self.epoch, self.unpack_parameters(parameters), self.unpack_parameters(loss_balancer_parameters), 'ckpt')
     if improved:
       self.save_weights(self.epoch, self.unpack_parameters(parameters), self.unpack_parameters(loss_balancer_parameters), 'impr')
       self.best_evaluation_score = new_evaluation_score
+    elif self.is_checkpoint():
+      self.save_weights(self.epoch, self.unpack_parameters(parameters), self.unpack_parameters(loss_balancer_parameters), 'ckpt')
     
     if improved_by_delta:
       self.reference_score = new_evaluation_score
@@ -106,13 +114,6 @@ class EarlyStoppingAndCheckpointing():
       self.epoch_since_last_improvement += 1
       
     return self.epoch_since_last_improvement > self.patience
-  
-  @staticmethod
-  def get_postfix(reason: Literal['last', 'ckpt', 'impr'], epoch: Optional[int] = None) -> str:
-    match reason:
-      case 'ckpt': return f'ckpt_{epoch}'
-      case 'impr': return 'best'
-      case 'last': return 'last'
   
   def save_weights(
     self,

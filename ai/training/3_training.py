@@ -53,7 +53,7 @@ parser.add_argument('-e', '--epoch', type=int, required=True, help='Total max ep
 parser.add_argument('-p', '--patience', type=int, default=30, help='The patience count before the training halts after x non-significantly improving results.')
 parser.add_argument('-d', '--delta', type=float, default=0.005, help='A significant increase threshold.')
 parser.add_argument('-s', '--save_per_epoch', type=int, default=5, help='Checkpoints saved per x epoch.')
-parser.add_argument('-dd', '--data_dir', type=str, help='The parent dir of the dataset location.')
+parser.add_argument('-dd', '--data_dir', default="/dev/shm/RescueNet", type=str, help='The parent dir of the dataset location.')
 
 args = parser.parse_args()
 
@@ -68,8 +68,9 @@ TRAIN_SUBSET_FRACTION = 1
 VAL_SUBSET_SIZE = None
 
 TOTAL_EPOCHS = args.epoch
-TOTAL_WARMUP_STEPS = 2
-TOTAL_STATIC_STEPS = 3
+STEPS_PER_EPOCH = args.epoch // TRAIN_BATCH_SIZE
+TOTAL_WARMUP_STEPS = STEPS_PER_EPOCH * 5
+TOTAL_STATIC_STEPS = STEPS_PER_EPOCH * 5
 
 torch.backends.cudnn.benchmark = True
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -188,12 +189,10 @@ def get_dataset_and_loader(model_type: AblationStudyType):
   indices = rng.choice(len(full_train_dataset), size=subset_size, replace=False)
   train_dataset = Subset(full_train_dataset, indices)
 
-  # Class pixel distribution of the sampled subset (sanity check vs CLASS_WEIGHTS)
   class_pixel_counts = np.zeros(NUM_CLASSES)
   for idx in indices:
     label = np.load(full_train_dataset.label_paths[idx]).squeeze()
     class_pixel_counts += np.bincount(label.ravel(), minlength=NUM_CLASSES)[:NUM_CLASSES]
-  print(class_pixel_counts)
 
   val_dataset = RescueNetDataset(
     data_dir=os.path.join(args.data_dir, 'val'),
@@ -574,31 +573,32 @@ def run_ablation(model_type: AblationStudyType):
       ])
   print(f"Saved training history to {csv_filename}")
 
-for model_type in [
-  'vanilla',
-  'additional-both',
-  'additional-normal',
-  'additional-depth'
-]:
-  # Cleanup
-  if torch.cuda.is_available():
-    alloc_before = torch.cuda.memory_allocated() / (1024 ** 3)
-    res_before = torch.cuda.memory_reserved() / (1024 ** 3)
+if __name__ == "__main__":
+  for model_type in [
+    'vanilla',
+    'additional-both',
+    'additional-normal',
+    'additional-depth'
+  ]:
+    # Cleanup
+    if torch.cuda.is_available():
+      alloc_before = torch.cuda.memory_allocated() / (1024 ** 3)
+      res_before = torch.cuda.memory_reserved() / (1024 ** 3)
 
-  run_ablation(model_type)
+    run_ablation(model_type)
 
-  gc.collect()
+    gc.collect()
 
-  if torch.cuda.is_available():
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.ipc_collect()
+    if torch.cuda.is_available():
+      torch.cuda.synchronize()
+      torch.cuda.empty_cache()
+      torch.cuda.ipc_collect()
 
-    alloc_after = torch.cuda.memory_allocated() / (1024 ** 3)
-    res_after = torch.cuda.memory_reserved() / (1024 ** 3)
+      alloc_after = torch.cuda.memory_allocated() / (1024 ** 3)
+      res_after = torch.cuda.memory_reserved() / (1024 ** 3)
 
-    print(f"VRAM Allocated: {alloc_before:.2f} GB  ->  {alloc_after:.2f} GB")
-    print(f"VRAM Reserved:  {res_before:.2f} GB  ->  {res_after:.2f} GB")
-    print("✅ PyTorch CUDA cache successfully flushed!")
-  else:
-    print("⚠️ CUDA not detected. Only system RAM was flushed.")
+      print(f"VRAM Allocated: {alloc_before:.2f} GB  ->  {alloc_after:.2f} GB")
+      print(f"VRAM Reserved:  {res_before:.2f} GB  ->  {res_after:.2f} GB")
+      print("✅ PyTorch CUDA cache successfully flushed!")
+    else:
+      print("⚠️ CUDA not detected. Only system RAM was flushed.")
