@@ -69,8 +69,8 @@ VAL_SUBSET_SIZE = None
 
 TOTAL_EPOCHS = args.epoch
 STEPS_PER_EPOCH = args.epoch // TRAIN_BATCH_SIZE
-TOTAL_WARMUP_STEPS = STEPS_PER_EPOCH * 5
-TOTAL_STATIC_STEPS = STEPS_PER_EPOCH * 5
+TOTAL_WARMUP_STEPS = 5
+TOTAL_STATIC_STEPS = 5
 
 torch.backends.cudnn.benchmark = True
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -192,10 +192,10 @@ def get_dataset_and_loader(model_type: AblationStudyType):
     batch_size=TRAIN_BATCH_SIZE,
     shuffle=True,
     collate_fn=collate_fn,
-    persistent_workers=True,
-    num_workers=8,
-    pin_memory=True,
-    prefetch_factor=2
+    # persistent_workers=True,
+    # num_workers=8,
+    # pin_memory=True,
+    # prefetch_factor=2
   )
 
   val_loader = DataLoader(
@@ -203,10 +203,10 @@ def get_dataset_and_loader(model_type: AblationStudyType):
     batch_size=VAL_BATCH_SIZE,
     shuffle=False,
     collate_fn=collate_fn,
-    persistent_workers=True,
-    num_workers=4,
-    pin_memory=True,
-    prefetch_factor=2
+    # persistent_workers=True,
+    # num_workers=4,
+    # pin_memory=True,
+    # prefetch_factor=2
   )
 
   return {
@@ -226,7 +226,7 @@ def run_ablation(model_type: AblationStudyType):
       {'params': [p for p in final_model.parameters() if p.requires_grad], 'weight_decay': 5e-2},
       {'params': list(loss_balancer.parameters()), 'weight_decay': 0.0},
     ],
-    lr=2e-4,
+    lr=2e-4 * (TRAIN_BATCH_SIZE / 4) ** 0.5,
   )
   
   scheduler = torch.optim.lr_scheduler.SequentialLR(
@@ -268,6 +268,35 @@ def run_ablation(model_type: AblationStudyType):
   epoch_history = []
   train_loss_history = []
   val_loss_history = []
+  
+  os.makedirs('eval_results', exist_ok=True)
+  csv_filename = f"eval_results/{model_type}_loss_history.csv"
+  
+  with open(csv_filename, mode='a', newline='') as file:
+    writer = csv.writer(file)
+    writer.writerow([
+      'epoch',
+      'train_loss',
+      'train_seg_loss',
+      'train_weighted_seg_loss',
+      'train_depth_loss',
+      'train_weighted_depth_loss',
+      'train_normal_loss',
+      'train_weighted_normal_loss',
+      'train_pixel_accuracy',
+      *[f'train_iou_class_{i}' for i in range(NUM_CLASSES)],
+      'train_mIoU',
+      'val_loss',
+      'val_seg_loss',
+      'val_weighted_seg_loss',
+      'val_depth_loss',
+      'val_weighted_depth_loss',
+      'val_normal_loss',
+      'val_weighted_normal_loss',
+      'val_pixel_accuracy',
+      *[f'val_iou_class_{i}' for i in range(NUM_CLASSES)],
+      'val_mIoU',
+    ])
 
   for epoch in range(1, TOTAL_EPOCHS + 1):
     epoch_train_loss = torch.zeros((), device=device) 
@@ -328,7 +357,15 @@ def run_ablation(model_type: AblationStudyType):
             normal_loss if include_normals else None
           )
 
+      if not torch.isfinite(loss_total):
+        optimizer.zero_grad(set_to_none=True)
+        continue
+
       loss_total.backward()
+      torch.nn.utils.clip_grad_norm_(
+        [p for g in optimizer.param_groups for p in g['params']],
+        max_norm=1.0
+      )
       optimizer.step()
 
       epoch_train_loss += loss_total.mean().detach()
@@ -436,6 +473,32 @@ def run_ablation(model_type: AblationStudyType):
     mean_val_iou = val_iou.mean()
     val_pixel_accuracy = val_tp.sum() / (val_tp.sum() + val_fn.sum())
 
+    train_row, val_row = train_loss_history[-1], val_loss_history[-1]
+    with open(csv_filename, mode='a', newline='') as file:
+      csv.writer(file).writerow([
+        epoch,
+        train_row['loss'],
+        train_row['seg_loss'],
+        train_row['weighted_seg_loss'],
+        train_row['depth_loss'],
+        train_row['weighted_depth_loss'],
+        train_row['normal_loss'],
+        train_row['weighted_normal_loss'],
+        train_row['pixel_accuracy'],
+        *train_row['iou_per_class'],
+        train_row['mean_iou'],
+        val_row['loss'],
+        val_row['seg_loss'],
+        val_row['weighted_seg_loss'],
+        val_row['depth_loss'],
+        val_row['weighted_depth_loss'],
+        val_row['normal_loss'],
+        val_row['weighted_normal_loss'],
+        val_row['pixel_accuracy'],
+        *val_row['iou_per_class'],
+        val_row['mean_iou'],
+      ])
+
     # Record the metrics
     epoch_history.append(epoch)
     train_loss_history.append({
@@ -505,63 +568,10 @@ def run_ablation(model_type: AblationStudyType):
     'last'
   )
 
-  os.makedirs('eval_results', exist_ok=True)
-  csv_filename = f"eval_results/{model_type}_loss_history.csv"
-  with open(csv_filename, mode='w', newline='') as file:
-    writer = csv.writer(file)
-    writer.writerow([
-      'epoch',
-      'train_loss',
-      'train_seg_loss',
-      'train_weighted_seg_loss',
-      'train_depth_loss',
-      'train_weighted_depth_loss',
-      'train_normal_loss',
-      'train_weighted_normal_loss',
-      'train_pixel_accuracy',
-      *[f'train_iou_class_{i}' for i in range(NUM_CLASSES)],
-      'train_mIoU',
-      'val_loss',
-      'val_seg_loss',
-      'val_weighted_seg_loss',
-      'val_depth_loss',
-      'val_weighted_depth_loss',
-      'val_normal_loss',
-      'val_weighted_normal_loss',
-      'val_pixel_accuracy',
-      *[f'val_iou_class_{i}' for i in range(NUM_CLASSES)],
-      'val_mIoU',
-    ])
-    for i in range(len(epoch_history)):
-      writer.writerow([
-        epoch_history[i], 
-        train_loss_history[i]['loss'],
-        train_loss_history[i]['seg_loss'],
-        train_loss_history[i]['weighted_seg_loss'],
-        train_loss_history[i]['depth_loss'],
-        train_loss_history[i]['weighted_depth_loss'],
-        train_loss_history[i]['normal_loss'],
-        train_loss_history[i]['weighted_normal_loss'],
-        train_loss_history[i]['pixel_accuracy'],
-        *train_loss_history[i]['iou_per_class'],
-        train_loss_history[i]['mean_iou'],
-        val_loss_history[i]['loss'],
-        val_loss_history[i]['seg_loss'],
-        val_loss_history[i]['weighted_seg_loss'],
-        val_loss_history[i]['depth_loss'],
-        val_loss_history[i]['weighted_depth_loss'],
-        val_loss_history[i]['normal_loss'],
-        val_loss_history[i]['weighted_normal_loss'],
-        val_loss_history[i]['pixel_accuracy'],
-        *val_loss_history[i]['iou_per_class'],
-        val_loss_history[i]['mean_iou'],
-      ])
-  print(f"Saved training history to {csv_filename}")
-
 if __name__ == "__main__":
   for model_type in [
-    'vanilla',
     'additional-both',
+    'vanilla',
     'additional-normal',
     'additional-depth'
   ]:
