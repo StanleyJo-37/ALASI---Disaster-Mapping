@@ -56,10 +56,10 @@ parser.add_argument('-s', '--save_per_epoch', type=int, default=5, help='Checkpo
 parser.add_argument('-dd', '--data_dir', default="/dev/shm/RescueNet", type=str, help='The parent dir of the dataset location.')
 parser.add_argument('-res', '--resume', type=str, default='false', help='Specify whether to continue training from a checkpoint or not.')
 parser.add_argument('-cdd', '--checkpoint_dir', type=str, default="./ckpts", help='Specify where the checkpoints are stored.')
-parser.add_argument('-i_v', '--include_vanilla', default='false', type=str, help='Specify which ablation to run. This includes Vanilla. No specifications at all means all will be run sequentially.')
+parser.add_argument('-i_b', '--include_both', default='true', type=str, help='Specify which ablation to run. This includes Vanilla + Both. No specifications at all means all will be run sequentially.')
+parser.add_argument('-i_v', '--include_vanilla', default='true', type=str, help='Specify which ablation to run. This includes Vanilla. No specifications at all means all will be run sequentially.')
 parser.add_argument('-i_d', '--include_depth', default='false', type=str, help='Specify which ablation to run. This includes Vanilla + Depth. No specifications at all means all will be run sequentially.')
 parser.add_argument('-i_n', '--include_normal', default='false', type=str, help='Specify which ablation to run. This includes Vanilla + Normal. No specifications at all means all will be run sequentially.')
-parser.add_argument('-i_b', '--include_both', default='false', type=str, help='Specify which ablation to run. This includes Vanilla + Both. No specifications at all means all will be run sequentially.')
 
 args = parser.parse_args()
 
@@ -79,17 +79,17 @@ if (
   not include_both
 ):
   ABLATIONS = [
-    'vanilla',
     'additional-both',
+    'vanilla',
     'additional-normal',
-    'additional-depth'
+    'additional-depth',
   ]
 else:
   ABLATIONS = [a for a in [
+    'additional-both' if include_both else None,
     'vanilla' if include_vanilla else None,
-    'additional-depth' if include_depth else None,
     'additional-normal' if include_normal else None,
-    'additional-both' if include_both else None
+    'additional-depth' if include_depth else None,
   ] if a is not None]
 
 MODEL_WEIGHT_DIR = 'model/weights'
