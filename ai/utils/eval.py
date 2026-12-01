@@ -113,11 +113,7 @@ def evaluate(pred_mask: np.array, true_mask: np.array, labels: list, resolution_
   
   return results
 
-def get_confusion_matrix_components(preds: torch.Tensor | tuple, target: torch.Tensor, num_classes: int, device: Literal['cpu', 'cuda']) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-  tp = torch.zeros(num_classes, dtype=torch.long, device=device)
-  fp = torch.zeros(num_classes, dtype=torch.long, device=device)
-  fn = torch.zeros(num_classes, dtype=torch.long, device=device)
-  
+def get_confusion_matrix_components(preds: torch.Tensor | tuple, target: torch.Tensor, nc: int, device: Literal['cpu', 'cuda']) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
   main = preds[0] if isinstance(preds, tuple) else preds
   
   if main.shape[2:] != target.shape[1:]:
@@ -125,13 +121,13 @@ def get_confusion_matrix_components(preds: torch.Tensor | tuple, target: torch.T
   
   pred = main.argmax(dim=1).to(device=device)
   gt = target.to(device=device)
-  valid = gt != 255
   
-  for c in range(num_classes):
-    pred_c = (pred == c) & valid
-    target_c = (gt == c) & valid
-    tp[c] += (pred_c  & target_c).sum()
-    fp[c] += (pred_c  & ~target_c).sum()
-    fn[c] += (~pred_c & target_c).sum()
-    
+  idx = torch.where(gt != 255, gt * nc + pred, torch.full_like(gt, nc * nc)).flatten()
+  cm = torch.zeros(nc * nc + 1, dtype=torch.long, device=device)
+  cm.scatter_add_(0, idx, torch.ones_like(idx))
+  cm = cm[:nc * nc].view(nc, nc)
+  
+  tp = cm.diag()
+  fp = cm.sum(0) - tp
+  fn = cm.sum(1) - tp
   return tp, fp, fn

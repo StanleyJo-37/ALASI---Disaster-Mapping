@@ -43,10 +43,9 @@ def compute_normal_loss(pred_normals: torch.Tensor, gt_normals: torch.Tensor):
   """
   fp, fg = pred_normals.float(), gt_normals.float()
   cos_sim = F.cosine_similarity(fp, fg, dim=1, eps=1e-6)
-  valid_mask = fg.norm(dim=1) > 0.5
-  loss = (1.0 - cos_sim)[valid_mask]
+  valid = (fg.norm(dim=1) > 0.5).float()
   
-  return loss.mean() if loss.numel() else fp.sum() * 0.0
+  return ((1.0 - cos_sim) * valid).sum() / valid.sum().clamp(min=1.0)
 
 class EarlyStoppingAndCheckpointing():
   def __init__(

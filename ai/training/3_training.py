@@ -47,8 +47,8 @@ load_dotenv()
 
 parser = argparse.ArgumentParser(description='This script is the main training regime/procedure of this research, containing all ablations.')
 
-parser.add_argument('-tb', '--train_batch_size', type=int, default=4, help='The batch size used by the training loop.')
-parser.add_argument('-vb', '--val_batch_size', type=int, default=4, help='The batch size used by validation.')
+parser.add_argument('-tb', '--train_batch_size', type=int, default=8, help='The batch size used by the training loop.')
+parser.add_argument('-vb', '--val_batch_size', type=int, default=16, help='The batch size used by validation.')
 parser.add_argument('-e', '--epoch', type=int, required=True, help='Total max epochs.')
 parser.add_argument('-p', '--patience', type=int, default=30, help='The patience count before the training halts after x non-significantly improving results.')
 parser.add_argument('-d', '--delta', type=float, default=0.005, help='A significant increase threshold.')
@@ -60,6 +60,7 @@ parser.add_argument('-i_b', '--include_both', default='true', type=str, help='Sp
 parser.add_argument('-i_v', '--include_vanilla', default='true', type=str, help='Specify which ablation to run. This includes Vanilla. No specifications at all means all will be run sequentially.')
 parser.add_argument('-i_d', '--include_depth', default='false', type=str, help='Specify which ablation to run. This includes Vanilla + Depth. No specifications at all means all will be run sequentially.')
 parser.add_argument('-i_n', '--include_normal', default='false', type=str, help='Specify which ablation to run. This includes Vanilla + Normal. No specifications at all means all will be run sequentially.')
+parser.add_argument('-pb', '--print_per_batch', default=100, type=int, help='')
 
 args = parser.parse_args()
 
@@ -103,9 +104,10 @@ TRAIN_SUBSET_FRACTION = 1
 VAL_SUBSET_SIZE = None
 
 TOTAL_EPOCHS = args.epoch
-STEPS_PER_EPOCH = args.epoch // TRAIN_BATCH_SIZE
 TOTAL_WARMUP_STEPS = 5
 TOTAL_STATIC_STEPS = 5
+
+EPOCHS_BETWEEN_CHECKPOINT = 10
 
 torch.backends.cudnn.benchmark = True
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -274,6 +276,62 @@ def save_checkpoint(
 
 print('Start training - ablation study')
 
+HISTORY_HEADER = [
+  'epoch',
+  'train_loss',
+  'train_seg_loss',
+  'train_weighted_seg_loss',
+  'train_depth_loss',
+  'train_weighted_depth_loss',
+  'train_normal_loss',
+  'train_weighted_normal_loss',
+  'train_pixel_accuracy',
+  *[f'train_iou_class_{i}' for i in range(NUM_CLASSES)],
+  'train_mIoU',
+  'val_loss',
+  'val_seg_loss',
+  'val_weighted_seg_loss',
+  'val_depth_loss',
+  'val_weighted_depth_loss',
+  'val_normal_loss',
+  'val_weighted_normal_loss',
+  'val_pixel_accuracy',
+  *[f'val_iou_class_{i}' for i in range(NUM_CLASSES)],
+  'val_mIoU',
+]
+
+def summarize_epoch(loss_sums: list, n_batches: int, tp, fp, fn):
+  iou = tp / (tp + fp + fn + 1e-6)
+  pixel_acc = tp.sum() / (tp.sum() + fn.sum())
+  n_losses = len(loss_sums)
+
+  packed = torch.cat([
+    torch.stack(loss_sums) / n_batches,
+    iou.mean().unsqueeze(0),
+    pixel_acc.unsqueeze(0),
+    iou,
+  ]).tolist()
+
+  return packed[:n_losses], packed[n_losses], packed[n_losses + 1], packed[n_losses + 2:]
+
+def truncate_history_csv(csv_filename: str, last_epoch: int):
+  """On resume, drop rows logged after the checkpoint's epoch so they aren't written twice.
+  Only the latest run in the file (rows after the last header) is touched."""
+  if not os.path.exists(csv_filename):
+    with open(csv_filename, mode='w', newline='') as file:
+      csv.writer(file).writerow(HISTORY_HEADER)
+    return
+
+  with open(csv_filename, mode='r', newline='') as file:
+    rows = list(csv.reader(file))
+
+  header_idxs = [i for i, r in enumerate(rows) if r[:1] == ['epoch']]
+  start = header_idxs[-1] + 1 if header_idxs else 0
+  kept = rows[:start] + [r for r in rows[start:] if r and int(r[0]) <= last_epoch]
+
+  with open(csv_filename, mode='w', newline='') as file:
+    csv.writer(file).writerows(kept)
+
 def run_ablation(model_type: AblationStudyType):
   dataset_and_loader = get_dataset_and_loader(model_type)
   raw_yolo_architecture, final_model, loss_balancer = get_model(model_type)  
@@ -286,6 +344,7 @@ def run_ablation(model_type: AblationStudyType):
     ],
     lr=2e-4 * (TRAIN_BATCH_SIZE / 4) ** 0.5,
   )
+  trainable_params = [p for g in optimizer.param_groups for p in g['params']]
   
   scheduler = torch.optim.lr_scheduler.SequentialLR(
     optimizer,
@@ -333,29 +392,7 @@ def run_ablation(model_type: AblationStudyType):
   if not continue_from_ckpt:
     with open(csv_filename, mode='a', newline='') as file:
       writer = csv.writer(file)
-      writer.writerow([
-        'epoch',
-        'train_loss',
-        'train_seg_loss',
-        'train_weighted_seg_loss',
-        'train_depth_loss',
-        'train_weighted_depth_loss',
-        'train_normal_loss',
-        'train_weighted_normal_loss',
-        'train_pixel_accuracy',
-        *[f'train_iou_class_{i}' for i in range(NUM_CLASSES)],
-        'train_mIoU',
-        'val_loss',
-        'val_seg_loss',
-        'val_weighted_seg_loss',
-        'val_depth_loss',
-        'val_weighted_depth_loss',
-        'val_normal_loss',
-        'val_weighted_normal_loss',
-        'val_pixel_accuracy',
-        *[f'val_iou_class_{i}' for i in range(NUM_CLASSES)],
-        'val_mIoU',
-      ])
+      writer.writerow(HISTORY_HEADER)
     start_epoch = 1
   else:
     try:
@@ -365,34 +402,14 @@ def run_ablation(model_type: AblationStudyType):
       optimizer.load_state_dict(ckpt['optimizer'])
       scheduler.load_state_dict(ckpt['scheduler'])
       for k, v in ckpt['early_stopping'].items(): setattr(early_stopping, k, v)
-      torch.set_rng_state(ckpt['torch_rng']); torch.cuda.set_rng_state_all(ckpt['cuda_rng'])
+      torch.set_rng_state(ckpt['torch_rng'].cpu())
+      torch.cuda.set_rng_state_all(s.cpu() for s in ckpt['cuda_rng'])
       start_epoch = ckpt['epoch'] + 1
-    except:
+      truncate_history_csv(csv_filename, ckpt['epoch'])
+    except FileNotFoundError:
       with open(csv_filename, mode='a', newline='') as file:
         writer = csv.writer(file)
-        writer.writerow([
-          'epoch',
-          'train_loss',
-          'train_seg_loss',
-          'train_weighted_seg_loss',
-          'train_depth_loss',
-          'train_weighted_depth_loss',
-          'train_normal_loss',
-          'train_weighted_normal_loss',
-          'train_pixel_accuracy',
-          *[f'train_iou_class_{i}' for i in range(NUM_CLASSES)],
-          'train_mIoU',
-          'val_loss',
-          'val_seg_loss',
-          'val_weighted_seg_loss',
-          'val_depth_loss',
-          'val_weighted_depth_loss',
-          'val_normal_loss',
-          'val_weighted_normal_loss',
-          'val_pixel_accuracy',
-          *[f'val_iou_class_{i}' for i in range(NUM_CLASSES)],
-          'val_mIoU',
-        ])
+        writer.writerow(HISTORY_HEADER)
       start_epoch = 1
   
   for epoch in range(start_epoch, TOTAL_EPOCHS + 1):
@@ -409,20 +426,21 @@ def run_ablation(model_type: AblationStudyType):
     train_tp = torch.zeros(NUM_CLASSES, dtype=torch.long, device=device)
     train_fp = torch.zeros(NUM_CLASSES, dtype=torch.long, device=device)
     train_fn = torch.zeros(NUM_CLASSES, dtype=torch.long, device=device)
-    
+    num_train_batches = 0
+
     for batch_idx, (batch_images, batch_targets) in enumerate(train_loader, 1):
       optimizer.zero_grad(set_to_none=True)
 
       with autocast(device_type=device_name, dtype=torch.bfloat16):
-        segmentation_out, depth_out, normal_out = final_model(batch_images.to(device=device))
+        batch_images = batch_images.to(device, non_blocking=True)
+        segmentation_out, depth_out, normal_out = final_model(batch_images)
+
 
         true_segmentation_map = batch_targets[0]
+        true_segmentation_map['semantic_mask'] = true_segmentation_map['semantic_mask'].to(device, non_blocking=True)
         
-        true_depth_map = None
-        if include_depth:
-          true_depth_map = batch_targets[1]['depth'].to(device=device)
-        
-        true_surface_normals = batch_targets[2]['normals'].to(device=device) if include_normals else None
+        true_depth_map = batch_targets[1]['depth'].to(device=device, non_blocking=True) if include_depth else None
+        true_surface_normals = batch_targets[2]['normals'].to(device=device, non_blocking=True) if include_normals else None
 
         seg_loss, _ = seg_loss_criterion(segmentation_out, true_segmentation_map)
         seg_loss /= batch_images.shape[0]
@@ -430,7 +448,7 @@ def run_ablation(model_type: AblationStudyType):
         tp, fp, fn = get_confusion_matrix_components(
           preds=segmentation_out,
           target=true_segmentation_map['semantic_mask'],
-          num_classes=NUM_CLASSES,
+          nc=NUM_CLASSES,
           device=device
         )
         
@@ -459,11 +477,9 @@ def run_ablation(model_type: AblationStudyType):
         continue
 
       loss_total.backward()
-      torch.nn.utils.clip_grad_norm_(
-        [p for g in optimizer.param_groups for p in g['params']],
-        max_norm=1.0
-      )
+      torch.nn.utils.clip_grad_norm_(trainable_params, max_norm=1.0)
       optimizer.step()
+      num_train_batches += 1
 
       epoch_train_loss += loss_total.mean().detach()
       epoch_train_seg_loss += seg_loss.mean().detach()
@@ -473,26 +489,25 @@ def run_ablation(model_type: AblationStudyType):
       epoch_train_normal_loss += normal_loss.mean().detach()
       epoch_weighted_train_normal_loss += weighted_normal_loss.mean().detach()
 
-      print(
-        f"Epoch [{epoch:03d}/{TOTAL_EPOCHS:03d}] Batch [{batch_idx:04d}/{len(train_loader):04d}] | "
-        f"Batch Train Loss: {loss_total.item():.4f} │ "
-        f"LR: {optimizer.param_groups[0]['lr']:.2e}", end='\r', flush=True
-      )
+      if batch_idx % args.print_per_batch == 0:
+        print(
+          f"Epoch [{epoch:03d}/{TOTAL_EPOCHS:03d}] Batch [{batch_idx:04d}/{len(train_loader):04d}] | "
+          f"Batch Train Loss: {loss_total.item():.4f} │ "
+          f"LR: {optimizer.param_groups[0]['lr']:.2e}", end='\r', flush=True
+        )
 
-    train_iou = train_tp / (train_tp + train_fp + train_fn + 1e-6)
-    mean_train_iou = train_iou.mean()
-    train_pixel_accuracy = train_tp.sum() / (train_tp.sum() + train_fn.sum())
 
     scheduler.step()
-    torch.cuda.empty_cache()
 
-    avg_train_loss = (epoch_train_loss / len(train_loader)).item()
-    avg_train_seg_loss = (epoch_train_seg_loss / len(train_loader)).item()
-    avg_weighted_train_seg_loss = (epoch_weighted_train_seg_loss / len(train_loader)).item()
-    avg_train_depth_loss = (epoch_train_depth_loss / len(train_loader)).item()
-    avg_weighted_train_depth_loss = (epoch_weighted_train_depth_loss / len(train_loader)).item()
-    avg_train_normal_loss = (epoch_train_normal_loss / len(train_loader)).item()
-    avg_weighted_train_normal_loss = (epoch_weighted_train_normal_loss / len(train_loader)).item()
+    (
+      (avg_train_loss, avg_train_seg_loss, avg_weighted_train_seg_loss, avg_train_depth_loss,
+       avg_weighted_train_depth_loss, avg_train_normal_loss, avg_weighted_train_normal_loss),
+      mean_train_iou, train_pixel_accuracy, train_iou,
+    ) = summarize_epoch(
+      [epoch_train_loss, epoch_train_seg_loss, epoch_weighted_train_seg_loss, epoch_train_depth_loss,
+       epoch_weighted_train_depth_loss, epoch_train_normal_loss, epoch_weighted_train_normal_loss],
+      max(num_train_batches, 1), train_tp, train_fp, train_fn
+    )
 
     epoch_val_loss = torch.zeros((), device=device)
     epoch_val_seg_loss = torch.zeros((), device=device)
@@ -511,21 +526,22 @@ def run_ablation(model_type: AblationStudyType):
       
       for batch_images_val, batch_targets_val in val_loader:
         with autocast(device_type=device_name, dtype=torch.bfloat16):
-          segmentation_out, depth_out, normal_out = final_model(batch_images_val.to(device=device))
+          batch_images_val = batch_images_val.to(device, non_blocking=True)
+          segmentation_out, depth_out, normal_out = final_model(batch_images_val)
+          
+          
           true_segmentation_map = batch_targets_val[0]
+          true_segmentation_map['semantic_mask'] = true_segmentation_map['semantic_mask'].to(device, non_blocking=True)
           
-          true_depth_map = None
-          if include_depth:
-            true_depth_map = batch_targets_val[1]['depth'].to(device=device)
-          
-          true_surface_normals = batch_targets_val[2]['normals'].to(device=device) if include_normals else None
+          true_depth_map = batch_targets_val[1]['depth'].to(device=device, non_blocking=True) if include_depth else None
+          true_surface_normals = batch_targets_val[2]['normals'].to(device=device, non_blocking=True) if include_normals else None
 
           seg_loss, _ = seg_loss_criterion(segmentation_out, true_segmentation_map)
           
           tp, fp, fn = get_confusion_matrix_components(
             preds=segmentation_out,
             target=true_segmentation_map['semantic_mask'],
-            num_classes=NUM_CLASSES,
+            nc=NUM_CLASSES,
             device=device
           )
           
@@ -558,17 +574,16 @@ def run_ablation(model_type: AblationStudyType):
           epoch_val_normal_loss += normal_loss.mean().detach()
           epoch_weighted_val_normal_loss += weighted_normal_loss.mean().detach()
 
-    avg_val_loss = (epoch_val_loss / len(val_loader)).item()
-    avg_val_seg_loss = (epoch_val_seg_loss / len(val_loader)).item()
-    avg_weighted_val_seg_loss = (epoch_weighted_val_seg_loss / len(val_loader)).item()
-    avg_val_depth_loss = (epoch_val_depth_loss / len(val_loader)).item()
-    avg_weighted_val_depth_loss = (epoch_weighted_val_depth_loss / len(val_loader)).item()
-    avg_val_normal_loss = (epoch_val_normal_loss / len(val_loader)).item()
-    avg_weighted_val_normal_loss = (epoch_weighted_val_normal_loss / len(val_loader)).item()
+    (
+      (avg_val_loss, avg_val_seg_loss, avg_weighted_val_seg_loss, avg_val_depth_loss,
+       avg_weighted_val_depth_loss, avg_val_normal_loss, avg_weighted_val_normal_loss),
+      mean_val_iou, val_pixel_accuracy, val_iou,
+    ) = summarize_epoch(
+      [epoch_val_loss, epoch_val_seg_loss, epoch_weighted_val_seg_loss, epoch_val_depth_loss,
+       epoch_weighted_val_depth_loss, epoch_val_normal_loss, epoch_weighted_val_normal_loss],
+      len(val_loader), val_tp, val_fp, val_fn
+    )
     
-    val_iou = val_tp / (val_tp + val_fp + val_fn + 1e-6)
-    mean_val_iou = val_iou.mean()
-    val_pixel_accuracy = val_tp.sum() / (val_tp.sum() + val_fn.sum())
 
     # Record the metrics
     epoch_history.append(epoch)
@@ -580,9 +595,9 @@ def run_ablation(model_type: AblationStudyType):
       'weighted_depth_loss': avg_weighted_train_depth_loss,
       'normal_loss': avg_train_normal_loss,
       'weighted_normal_loss': avg_weighted_train_normal_loss,
-      'iou_per_class': train_iou.tolist(),
-      'mean_iou': mean_train_iou.item(),
-      'pixel_accuracy': train_pixel_accuracy.item(),
+      'iou_per_class': train_iou,
+      'mean_iou': mean_train_iou,
+      'pixel_accuracy': train_pixel_accuracy,
     })
     val_loss_history.append({
       'loss': avg_val_loss,
@@ -592,9 +607,9 @@ def run_ablation(model_type: AblationStudyType):
       'weighted_depth_loss': avg_weighted_val_depth_loss,
       'normal_loss': avg_val_normal_loss,
       'weighted_normal_loss': avg_weighted_val_normal_loss,
-      'iou_per_class': val_iou.tolist(),
-      'mean_iou': mean_val_iou.item(),
-      'pixel_accuracy': val_pixel_accuracy.item()
+      'iou_per_class': val_iou,
+      'mean_iou': mean_val_iou,
+      'pixel_accuracy': val_pixel_accuracy
     })
 
     train_row, val_row = train_loss_history[-1], val_loss_history[-1]
@@ -624,20 +639,21 @@ def run_ablation(model_type: AblationStudyType):
       ])
 
     halt = early_stopping.record_and_check_if_halt(
-      mean_val_iou.item(),
+      mean_val_iou,
       final_model.state_dict(),
       loss_balancer.state_dict()
     )
     
-    save_checkpoint(
-      epoch=epoch,
-      model=final_model,
-      loss_balancer=loss_balancer,
-      optimizer=optimizer,
-      early_stopping=early_stopping,
-      scheduler=scheduler,
-      model_type=model_type
-    )
+    if epoch % EPOCHS_BETWEEN_CHECKPOINT == 0:
+      save_checkpoint(
+        epoch=epoch,
+        model=final_model,
+        loss_balancer=loss_balancer,
+        optimizer=optimizer,
+        early_stopping=early_stopping,
+        scheduler=scheduler,
+        model_type=model_type
+      )
     
     print(
       f"Epoch [{epoch:03d}/{TOTAL_EPOCHS:03d}] Batch [{batch_idx:04d}/{len(train_loader):04d}] | "
@@ -648,16 +664,16 @@ def run_ablation(model_type: AblationStudyType):
       f"- Seg | Weighted: {avg_train_seg_loss:.4f} | {avg_weighted_train_seg_loss:.4f}\n"
       f"- Depth | Weighted: {avg_train_depth_loss:.4f} | {avg_weighted_train_depth_loss:.4f}\n"
       f"- Norm | Weighted: {avg_train_normal_loss:.4f} | {avg_weighted_train_normal_loss:.4f}\n"
-      f"- mIoU: {mean_train_iou}\n"
-      f"- Pixel Accuracy: {train_pixel_accuracy}\n"
+      f"- mIoU: {mean_train_iou:.4f}\n"
+      f"- Pixel Accuracy: {train_pixel_accuracy:.4f}\n"
       f"============================================\n"
       f"---VALIDATION---\n"
       f"- Total Loss: {avg_val_loss:.4f}\n"
       f"- Seg | Weighted: {avg_val_seg_loss:.4f} | {avg_weighted_val_seg_loss:.4f}\n"
       f"- Depth | Weighted: {avg_val_depth_loss:.4f} | {avg_weighted_val_depth_loss:.4f}\n"
       f"- Norm | Weighted: {avg_val_normal_loss:.4f} | {avg_weighted_val_normal_loss:.4f}\n"
-      f"- mIoU: {mean_val_iou}\n"
-      f"- Pixel Accuracy: {val_pixel_accuracy}\n"
+      f"- mIoU: {mean_val_iou:.4f}\n"
+      f"- Pixel Accuracy: {val_pixel_accuracy:.4f}\n"
       f"============================================\n"
       f"---PENALTY TERMS---\n"
       f"Segmentation Penalty Term: {loss_balancer.alpha.item():.4f}\n"
