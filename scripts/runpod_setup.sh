@@ -8,7 +8,7 @@
 #   - dataset                      -> $DATA_ROOT (default /workspace/data/RescueNet)
 #   - checkpoints/results/logs     -> <repo>/ai/{ckpts,results,eval_results}, /workspace/logs
 # On the container disk (rebuilt on each new pod, ~3 min; keeps ~10 GB off the volume quota):
-#   - Python venv + uv cache       -> $VENV_DIR (default /root/venv), /root/.cache/uv
+#   - Python venv + uv cache       -> $LOCAL_DIR (default /opt/alasi)
 # Re-running it on the same pod only re-checks things.
 set -euo pipefail
 
@@ -17,11 +17,14 @@ REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DATA_ROOT=${DATA_ROOT:-$VOLUME/data/RescueNet}
 WEIGHTS=$REPO_DIR/ai/model/weights/yolo26m-sem.pt
 
-export VENV_DIR=${VENV_DIR:-/root/venv}
-export UV_PROJECT_ENVIRONMENT=$VENV_DIR           # venv off the volume: it counts against the volume quota
-export UV_INSTALL_DIR=$VOLUME/.uv/bin
-export UV_PYTHON_INSTALL_DIR=/root/.uv/python
-export UV_CACHE_DIR=/root/.cache/uv
+# Venv, uv cache and Python go on the container disk: on the volume they count against its quota.
+# /opt rather than /root/.cache, since some templates symlink ~/.cache onto /workspace.
+LOCAL_DIR=${LOCAL_DIR:-/opt/alasi}
+export VENV_DIR=${VENV_DIR:-$LOCAL_DIR/venv}
+export UV_PROJECT_ENVIRONMENT=$VENV_DIR
+export UV_INSTALL_DIR=$VOLUME/.uv/bin             # the uv binary itself is tiny
+export UV_PYTHON_INSTALL_DIR=$LOCAL_DIR/python
+export UV_CACHE_DIR=$LOCAL_DIR/uv-cache
 export UV_LINK_MODE=hardlink                      # cache and venv share the container disk: no second copy
 export UV_NO_MODIFY_PATH=1
 export PATH=$UV_INSTALL_DIR:$PATH
@@ -30,6 +33,19 @@ step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 
 [[ -d $VOLUME ]] || { echo "No $VOLUME mount found: attach the network volume to the pod."; exit 1; }
 [[ -f $REPO_DIR/.env ]] && { set -a; source "$REPO_DIR/.env"; set +a; }
+
+on_volume() {   # true if path $1 (or its nearest existing parent) is on the same filesystem as $VOLUME
+  local p=$1; while [[ ! -e $p ]]; do p=$(dirname "$p"); done
+  [[ $(stat -L -c %d "$p") == $(stat -L -c %d "$VOLUME") ]]
+}
+mkdir -p "$(dirname "$VENV_DIR")" "$UV_CACHE_DIR" "$UV_PYTHON_INSTALL_DIR"
+for d in "$VENV_DIR" "$UV_CACHE_DIR" "$UV_PYTHON_INSTALL_DIR"; do
+  if on_volume "$d"; then
+    echo "!! $d resolves onto the network volume ($(readlink -f "$d")); it would eat the volume quota."
+    echo "   Point LOCAL_DIR (or VENV_DIR) at the container disk and re-run."
+    exit 1
+  fi
+done
 
 step "GPU"
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader

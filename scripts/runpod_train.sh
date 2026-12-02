@@ -17,7 +17,7 @@ LOG_DIR=$VOLUME/logs
 SHM_HEADROOM_GB=${SHM_HEADROOM_GB:-12}   # left free for DataLoader worker shared memory
 
 export PATH=$VOLUME/.uv/bin:$PATH
-VENV_DIR=${VENV_DIR:-/root/venv}
+VENV_DIR=${VENV_DIR:-${LOCAL_DIR:-/opt/alasi}/venv}
 cd "$REPO_DIR"
 
 [[ -x $VENV_DIR/bin/python ]] || { echo "No venv at $VENV_DIR: run scripts/runpod_setup.sh first (needed once per new pod)."; exit 1; }
