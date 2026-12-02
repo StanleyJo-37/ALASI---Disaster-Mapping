@@ -4,12 +4,12 @@
 #   cd /workspace && git clone https://github.com/StanleyJo-37/ALASI---Disaster-Mapping.git
 #   cd ALASI---Disaster-Mapping && bash scripts/runpod_setup.sh
 #
-# Everything that must survive a pod being terminated lives on /workspace:
-#   - uv binary + managed Python   -> /workspace/.uv
-#   - project venv                 -> <repo>/.venv
-#   - dataset                      -> /workspace/data/RescueNet
+# On the network volume (/workspace, survives the pod):
+#   - dataset                      -> $DATA_ROOT (default /workspace/data/RescueNet)
 #   - checkpoints/results/logs     -> <repo>/ai/{ckpts,results,eval_results}, /workspace/logs
-# Re-running it on a new pod only re-checks things; nothing is downloaded twice.
+# On the container disk (rebuilt on each new pod, ~3 min; keeps ~10 GB off the volume quota):
+#   - Python venv + uv cache       -> $VENV_DIR (default /root/venv), /root/.cache/uv
+# Re-running it on the same pod only re-checks things.
 set -euo pipefail
 
 VOLUME=${VOLUME:-/workspace}
@@ -17,10 +17,12 @@ REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DATA_ROOT=${DATA_ROOT:-$VOLUME/data/RescueNet}
 WEIGHTS=$REPO_DIR/ai/model/weights/yolo26m-sem.pt
 
+export VENV_DIR=${VENV_DIR:-/root/venv}
+export UV_PROJECT_ENVIRONMENT=$VENV_DIR           # venv off the volume: it counts against the volume quota
 export UV_INSTALL_DIR=$VOLUME/.uv/bin
-export UV_PYTHON_INSTALL_DIR=$VOLUME/.uv/python   # venv symlinks into this, so it must persist
-export UV_CACHE_DIR=/root/.cache/uv               # cache on container disk: don't spend volume space on it
-export UV_LINK_MODE=copy                          # cache and venv are on different filesystems
+export UV_PYTHON_INSTALL_DIR=/root/.uv/python
+export UV_CACHE_DIR=/root/.cache/uv
+export UV_LINK_MODE=hardlink                      # cache and venv share the container disk: no second copy
 export UV_NO_MODIFY_PATH=1
 export PATH=$UV_INSTALL_DIR:$PATH
 

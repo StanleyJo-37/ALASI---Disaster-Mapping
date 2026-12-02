@@ -17,10 +17,10 @@ LOG_DIR=$VOLUME/logs
 SHM_HEADROOM_GB=${SHM_HEADROOM_GB:-12}   # left free for DataLoader worker shared memory
 
 export PATH=$VOLUME/.uv/bin:$PATH
-export UV_PYTHON_INSTALL_DIR=$VOLUME/.uv/python
+VENV_DIR=${VENV_DIR:-/root/venv}
 cd "$REPO_DIR"
 
-[[ -x .venv/bin/python ]] || { echo "Run scripts/runpod_setup.sh first."; exit 1; }
+[[ -x $VENV_DIR/bin/python ]] || { echo "No venv at $VENV_DIR: run scripts/runpod_setup.sh first (needed once per new pod)."; exit 1; }
 [[ -f ai/model/weights/yolo26m-sem.pt ]] || { echo "Missing ai/model/weights/yolo26m-sem.pt (see runpod_setup.sh)."; exit 1; }
 [[ -d $DATA_ROOT/train && -d $DATA_ROOT/val ]] || { echo "Dataset not found at $DATA_ROOT."; exit 1; }
 
@@ -72,7 +72,7 @@ RUNNER=$LOG_DIR/run-$(basename "$LOG" .log).sh
   echo '#!/usr/bin/env bash'
   echo 'set -o pipefail'
   printf 'cd %q\n' "$REPO_DIR"
-  printf '.venv/bin/python -u ai/training/3_training.py -dd %q' "$STAGE"; printf ' %q' "$@"; printf ' 2>&1 | tee %q\n' "$LOG"
+  printf '%q -u ai/training/3_training.py -dd %q' "$VENV_DIR/bin/python" "$STAGE"; printf ' %q' "$@"; printf ' 2>&1 | tee %q\n' "$LOG"
   cat <<EOF
 status=\$?
 echo "=== training exited with status \$status at \$(date) ===" | tee -a $(printf %q "$LOG")
