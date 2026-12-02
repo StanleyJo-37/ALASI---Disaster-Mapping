@@ -147,7 +147,7 @@ class RescueNetDataset(Dataset):
             ny = aug_normals[1, :, :].clone()
             
             aug_normals[0, :, :] = cos_theta * nx - sin_theta * ny
-            aug_normals[1, :, :] = sin_theta * nx + cos_theta * ny
+            aug_normals[1, :, :] = -sin_theta * nx + cos_theta * ny
 
         aug_normals = F.normalize(aug_normals.float(), dim=0)
     

@@ -119,7 +119,10 @@ device_name = 'cuda' if torch.cuda.is_available() else 'cpu'
 device = torch.device(device_name)
 print(f'Device used: {device}')
 
-rng = np.random.default_rng(13)
+SEED = 13
+rng = np.random.default_rng(SEED)
+torch.manual_seed(SEED)
+torch.cuda.manual_seed_all(SEED)
 
 print('Defining functions..')
 

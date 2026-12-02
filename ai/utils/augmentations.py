@@ -11,6 +11,7 @@ def get_augmentation_pipeline() -> Tuple[A.Compose, A.Compose]:
       angle_range=(-180, 180),
       interpolation=cv2.INTER_LINEAR, 
       mask_interpolation=cv2.INTER_NEAREST,
+      fill_mask=255,
       p=0.5
     ),
     A.Affine(
