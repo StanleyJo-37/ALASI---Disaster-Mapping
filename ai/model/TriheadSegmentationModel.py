@@ -76,12 +76,6 @@ class TriheadSegmentationModel(torch.nn.Module):
     if self.include_normals:
       self.normal_head = DecoderHead(out_channels=3, target_size=self.target_size).to(device)
   
-  def stitch_maps(self, maps_list: List[np.ndarray]) -> np.ndarray:
-    return np.array([])
-  
-  def project_point_cloud_to_2d(self) -> np.ndarray:
-    return np.array([])
-  
   def _init_segmentation_head(self, layer: torch.nn.Module):
     torch.nn.init.normal_(layer.weight, mean=0.0, std=0.01)
     if layer.bias is not None:
