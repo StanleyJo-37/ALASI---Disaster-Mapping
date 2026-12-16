@@ -19,17 +19,20 @@ class UncertaintyLossWeighting(torch.nn.Module):
   
   def forward(
     self,
-    loss_seg: torch.Tensor,
+    loss_seg: Optional[torch.Tensor] = None,
     loss_depth: Optional[torch.Tensor] = None,
     loss_normal: Optional[torch.Tensor] = None
   ):
-    zero = loss_seg.new_zeros(())
+    zero = self.alpha.new_zeros(()) 
+    weighted_seg_loss = zero
     weighted_depth_loss = zero
     weighted_normal_loss = zero
+    loss_total = zero
 
     # Weighted Semantic Segmentation Loss
-    weighted_seg_loss = torch.exp(-self.alpha) * loss_seg + (self.alpha * 0.5)
-    loss_total = weighted_seg_loss
+    if loss_seg is not None:
+      weighted_seg_loss = torch.exp(-self.alpha) * loss_seg + (self.alpha * 0.5)
+      loss_total = loss_total + weighted_seg_loss
     
     # Weighted Depth Loss
     if loss_depth is not None:

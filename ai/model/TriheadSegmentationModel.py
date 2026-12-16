@@ -5,7 +5,7 @@ import torch
 import torch.nn.functional as F
 from ultralytics import YOLO
 
-from .DecoderHead import DecoderHead
+from .DecoderHead import DecoderHead, SlimDecoderHead
 from .DisasterSiteMap import DisasterSiteMap
 
 class TriheadSegmentationModel(torch.nn.Module):
@@ -27,6 +27,7 @@ class TriheadSegmentationModel(torch.nn.Module):
     verbose: bool = False,
     extrinsics: Optional[np.ndarray] = None,
     intrinsics: Optional[np.ndarray] = None,
+    slim: bool = False
   ):
     super(TriheadSegmentationModel, self).__init__()
     
@@ -39,6 +40,7 @@ class TriheadSegmentationModel(torch.nn.Module):
     self.intrinsics = intrinsics
     self.include_depth = include_depth
     self.include_normals = include_normals
+    self.slim = slim
     
     yolo_wrapper = YOLO(model=yolo_pt_path, verbose=verbose, )
     self.yolo_backbone = yolo_wrapper.model.to(device)
@@ -71,10 +73,26 @@ class TriheadSegmentationModel(torch.nn.Module):
         self.yolo_backbone.model[module_idx].register_forward_hook(lambda _module, _input, output, idx=i: intercept_feature_map(_module, _input, output, idx))
     
     if self.include_depth:
-      self.depth_head = DecoderHead(out_channels=1, target_size=self.target_size).to(device)
+      self.depth_head = SlimDecoderHead(out_channels=1, target_size=self.target_size).to(device) if self.slim else DecoderHead(out_channels=1, target_size=self.target_size).to(device)
     
     if self.include_normals:
-      self.normal_head = DecoderHead(out_channels=3, target_size=self.target_size).to(device)
+      self.normal_head = SlimDecoderHead(out_channels=3, target_size=self.target_size).to(device) if self.slim else DecoderHead(out_channels=3, target_size=self.target_size).to(device)
+  
+  def merge_lora_model(self) -> None:
+    self.float()
+    self.yolo_backbone = self.yolo_backbone.merge_and_unload()
+  
+  def swap_to_slim(self) -> None:
+    if self.slim:
+      return
+    
+    self.slim = True
+    
+    if self.include_depth:
+      self.depth_head = SlimDecoderHead(out_channels=1, target_size=self.target_size).to(self.device)
+    
+    if self.include_normals:
+      self.normal_head = SlimDecoderHead(out_channels=3, target_size=self.target_size).to(self.device)
   
   def _init_segmentation_head(self, layer: torch.nn.Module):
     torch.nn.init.normal_(layer.weight, mean=0.0, std=0.01)
