@@ -123,10 +123,10 @@ class EarlyStoppingAndCheckpointing():
   ):
     postfix = EarlyStoppingAndCheckpointing.get_postfix(reason, epoch)
     
-    ckpt_path = os.path.join(self.save_dir, f'slim/weights/model/{self.model_type}_{postfix}.pth')
+    ckpt_path = os.path.join(self.save_dir, f'weights/model/{self.model_type}_{postfix}.pth')
     torch.save(parameters, ckpt_path)
     
-    ckpt_path_bal = os.path.join(self.save_dir, f'slim/weights/loss-balancer/{self.model_type}_{postfix}.pth')
+    ckpt_path_bal = os.path.join(self.save_dir, f'weights/loss-balancer/{self.model_type}_{postfix}.pth')
     torch.save(loss_balancer_parameters, ckpt_path_bal)
   
   def is_checkpoint(self) -> bool:
