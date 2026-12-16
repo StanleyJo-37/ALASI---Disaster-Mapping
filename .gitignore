@@ -17,3 +17,5 @@ ai/output/
 test_data
 
 **/*.onnx
+
+**/.venv
