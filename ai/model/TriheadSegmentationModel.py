@@ -5,7 +5,8 @@ import torch
 import torch.nn.functional as F
 from ultralytics import YOLO
 
-from .DecoderHead import DecoderHead, SlimDecoderHead
+from .DecoderHead import DecoderHead
+from .SlimDecoderHead import SlimDecoderHead
 from .DisasterSiteMap import DisasterSiteMap
 
 class TriheadSegmentationModel(torch.nn.Module):

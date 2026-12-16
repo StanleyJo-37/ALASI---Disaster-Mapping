@@ -72,7 +72,7 @@ class SlimDecoderHead(nn.Module):
       nn.PixelShuffle(2),
       nn.SiLU(inplace=True),
       
-      nn.Conv2d(in_channels, mid_channels, kernel_size=3, padding=1, bias=False),
+      nn.Conv2d(in_channels // 2, mid_channels, kernel_size=3, padding=1, bias=False),
       nn.GroupNorm(num_channels=mid_channels, num_groups=num_groups),
       nn.SiLU(inplace=True),
       
