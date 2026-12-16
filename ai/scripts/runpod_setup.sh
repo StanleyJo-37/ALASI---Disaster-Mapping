@@ -2,7 +2,7 @@
 # One-time (idempotent) setup for a RunPod pod with a network volume mounted at /workspace.
 #
 #   cd /workspace && git clone https://github.com/StanleyJo-37/ALASI---Disaster-Mapping.git
-#   cd ALASI---Disaster-Mapping && bash scripts/runpod_setup.sh
+#   cd ALASI---Disaster-Mapping && bash ai/scripts/runpod_setup.sh
 #
 # On the network volume (/workspace, survives the pod):
 #   - dataset                      -> $DATA_ROOT (default /workspace/data/RescueNet)
@@ -13,7 +13,7 @@
 set -euo pipefail
 
 VOLUME=${VOLUME:-/workspace}
-REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DATA_ROOT=${DATA_ROOT:-$VOLUME/data/RescueNet}
 WEIGHTS=$REPO_DIR/ai/model/weights/yolo26m-sem.pt
 
@@ -54,8 +54,8 @@ step "uv"
 command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 uv --version
 
-step "Python environment (uv sync --frozen, from uv.lock)"
-cd "$REPO_DIR"
+step "Python environment (uv sync --frozen, from ai/uv.lock)"
+cd "$REPO_DIR/ai"
 uv sync --frozen --python 3.12
 
 step "PyTorch sanity check on the GPU"
@@ -125,4 +125,4 @@ fi
 step "Disk usage"
 df -h "$VOLUME" / /dev/shm | sed 's/^/  /'
 echo
-echo "Setup done. Start training with:  bash scripts/runpod_train.sh -e <epochs>"
+echo "Setup done. Start training with:  bash ai/scripts/runpod_train.sh -e <epochs>"

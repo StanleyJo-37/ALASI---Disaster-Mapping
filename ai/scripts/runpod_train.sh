@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Launch ai/training/3_training.py on a RunPod pod inside a detached tmux session (default name: train).
 #
-#   bash scripts/runpod_train.sh -e 150                      # args are passed to 3_training.py
-#   bash scripts/runpod_train.sh -e 150 -res true            # resume from ai/ckpts
-#   AUTO_TERMINATE=1 bash scripts/runpod_train.sh -e 150     # terminate the pod when training ends
+#   bash ai/scripts/runpod_train.sh -e 150                      # args are passed to 3_training.py
+#   bash ai/scripts/runpod_train.sh -e 150 -res true            # resume from ai/ckpts
+#   AUTO_TERMINATE=1 bash ai/scripts/runpod_train.sh -e 150     # terminate the pod when training ends
 #
 # The dataset is copied from the network volume to the fastest local storage that has room
 # (/dev/shm, else the container disk), because network-volume reads are slow for the
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 VOLUME=${VOLUME:-/workspace}
-REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DATA_ROOT=${DATA_ROOT:-$VOLUME/data/RescueNet}
 LOG_DIR=$VOLUME/logs
 SHM_HEADROOM_GB=${SHM_HEADROOM_GB:-12}   # left free for DataLoader worker shared memory
@@ -20,7 +20,7 @@ export PATH=$VOLUME/.uv/bin:$PATH
 VENV_DIR=${VENV_DIR:-${LOCAL_DIR:-/opt/alasi}/venv}
 cd "$REPO_DIR"
 
-[[ -x $VENV_DIR/bin/python ]] || { echo "No venv at $VENV_DIR: run scripts/runpod_setup.sh first (needed once per new pod)."; exit 1; }
+[[ -x $VENV_DIR/bin/python ]] || { echo "No venv at $VENV_DIR: run ai/scripts/runpod_setup.sh first (needed once per new pod)."; exit 1; }
 [[ -f ai/model/weights/yolo26m-sem.pt ]] || { echo "Missing ai/model/weights/yolo26m-sem.pt (see runpod_setup.sh)."; exit 1; }
 [[ -d $DATA_ROOT/train && -d $DATA_ROOT/val ]] || { echo "Dataset not found at $DATA_ROOT."; exit 1; }
 
